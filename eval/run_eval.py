@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
 
 from rag.bootstrap import ensure_gateway_api_key  # noqa: E402
 from rag.config import get_rag_settings  # noqa: E402
-from rag.embeddings import HashingEmbedder  # noqa: E402
+from rag.embeddings import create_embedder  # noqa: E402
 from rag.gateway_client import GatewayClient  # noqa: E402
 from rag.service import RagService  # noqa: E402
 from rag.store import VectorStore  # noqa: E402
@@ -85,7 +85,13 @@ def main(argv: list[str] | None = None) -> int:
     ingest_stats: dict
     if args.mode == "local":
         store = VectorStore(args.database_url, embedding_dim=settings.rag_embedding_dim)
-        embedder = HashingEmbedder(dim=settings.rag_embedding_dim)
+        embedder = create_embedder(
+            backend=settings.rag_embedding_backend,
+            dim=settings.rag_embedding_dim,
+            base_url=settings.rag_embedding_base_url,
+            api_key=settings.rag_embedding_api_key,
+            model=settings.rag_embedding_model,
+        )
         api_key = "unused"
         if not args.skip_gateway:
             api_key = ensure_gateway_api_key(

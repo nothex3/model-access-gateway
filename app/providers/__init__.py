@@ -1,5 +1,6 @@
 from app.providers.base import Provider, ProviderError, ProviderResult
-from app.providers.stub import FailingProvider, StubProvider, get_provider
+from app.providers.openai_compatible import OpenAICompatibleProvider
+from app.providers.stub import FailingProvider, StubProvider, get_provider, register_provider
 
 __all__ = [
     "Provider",
@@ -7,5 +8,7 @@ __all__ = [
     "ProviderResult",
     "StubProvider",
     "FailingProvider",
+    "OpenAICompatibleProvider",
     "get_provider",
+    "register_provider",
 ]

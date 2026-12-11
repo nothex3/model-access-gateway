@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rag.chunking import chunk_markdown, title_from_markdown
-from rag.embeddings import HashingEmbedder, tokenize
+from rag.embeddings import Embedder, tokenize
 from rag.gateway_client import GatewayClient
 from rag.store import RetrievedChunk, VectorStore
 
@@ -28,7 +28,7 @@ class RagService:
     def __init__(
         self,
         store: VectorStore,
-        embedder: HashingEmbedder,
+        embedder: Embedder,
         gateway: GatewayClient,
         *,
         top_k: int = 4,
