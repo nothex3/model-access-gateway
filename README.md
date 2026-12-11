@@ -2,7 +2,7 @@
 
 OpenAI-совместимый шлюз на FastAPI: API-ключи, квоты RPM/RPD, маршрутизация между моделями, учёт запросов — плюс небольшой **RAG-ассистент**, который ходит в модели **только через этот шлюз**.
 
-Open-source portfolio MVP: stub provider with fallback, idempotency, Docker Compose, offline-friendly RAG eval. Public concepts only — no proprietary internals.
+Open-source portfolio MVP: stub + optional live OpenAI-compatible providers (Groq / OpenRouter), idempotency, Docker Compose, offline-friendly RAG eval. Public concepts only — no proprietary internals.
 
 ## Architecture
 
@@ -37,10 +37,10 @@ flowchart LR
 | Keys | Create / list / revoke, expiry, optional `X-Client-Id` binding |
 | Quotas | Per-key RPM & RPD; `hard` (429) or `warn` (pass + `X-Quota-Warning`) |
 | Idempotency | `Idempotency-Key` header; conflict on body mismatch |
-| Routing | `config/models.yaml` provider chains; stub + failing providers for demos/tests |
+| Routing | `config/models.yaml` provider chains; stub, Groq, OpenRouter (+ failing for demos/tests) |
 | Metering | Request/token totals; `GET /v1/stats` |
-| RAG | Chunking + hashing embeddings + pgvector (Compose) / numpy-cosine (SQLite); `/ask` via gateway |
-| Delivery | pytest, Dockerfile(s), Docker Compose (Postgres+pgvector + RAG service) |
+| RAG | Chunking + hashing embeddings (default) or optional HTTP embeddings; pgvector / numpy; `/ask` via gateway |
+| Delivery | pytest, GitHub Actions, Dockerfile(s), Docker Compose (Postgres+pgvector + RAG service) |
 
 ## Quick start (local)
 
@@ -136,9 +136,55 @@ curl -s http://localhost:8000/v1/chat/completions \
   }'
 ```
 
+## Live free LLM providers (Groq / OpenRouter)
+
+The gateway ships an **OpenAI-compatible HTTP provider**. Logical models in `config/models.yaml` try the live host first and **fall back to `stub`** when the API key is missing or the upstream call fails — so local demos and CI keep working without secrets.
+
+| Logical model | Upstream (first) | Fallback |
+|---------------|------------------|----------|
+| `groq-llama` | Groq `llama-3.1-8b-instant` | `stub` |
+| `openrouter-free` | OpenRouter `meta-llama/llama-3.2-3b-instruct:free` | `stub` |
+
+### Get a free key
+
+1. **Groq** — create an account at [console.groq.com](https://console.groq.com/keys), copy an API key, set `GROQ_API_KEY`.
+2. **OpenRouter** — create a key at [openrouter.ai/keys](https://openrouter.ai/keys), set `OPENROUTER_API_KEY`. Prefer free model ids (suffix `:free`).
+
+Never commit keys. Copy `.env.example` → `.env` and fill values locally (or use your secret store).
+
+```bash
+cp .env.example .env
+# edit .env: GROQ_API_KEY=...  and/or  OPENROUTER_API_KEY=...
+
+export GROQ_API_KEY=...          # or source .env
+uvicorn app.main:app --reload --port 8000
+```
+
+Switch the chat model (gateway client or RAG):
+
+```bash
+# gateway curl
+curl -s http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "groq-llama",
+    "messages": [{"role": "user", "content": "Say hello in one sentence"}]
+  }'
+
+# RAG asks through the gateway — change the model name only
+export GATEWAY_MODEL=groq-llama   # or openrouter-free / stub-chat
+```
+
+Without a key, `groq-llama` / `openrouter-free` still return a **stub** answer via fallback (provider field will be `stub`).
+
+### Streaming
+
+SSE / `stream: true` is **not** implemented in this MVP (`400 stream_not_supported`). Defer to a follow-up if needed.
+
 ## RAG assistant (via gateway only)
 
-Small docs Q&A over a **vendored public markdown corpus** (`docs/corpus/`: FastAPI public concepts + SimpleOne-style ITSM public concepts). Embeddings are local deterministic hashing vectors (offline-friendly). Chat generation always goes through the gateway’s OpenAI-compatible `POST /v1/chat/completions` (default model `stub-chat`).
+Small docs Q&A over a **vendored public markdown corpus** (`docs/corpus/`: FastAPI public concepts + SimpleOne-style ITSM public concepts). Embeddings default to local deterministic **hashing** vectors (offline-friendly). Optionally set `RAG_EMBEDDING_BACKEND=openai_compatible` plus `RAG_EMBEDDING_BASE_URL` / `RAG_EMBEDDING_API_KEY` for an OpenAI-compatible `/embeddings` host (falls back to hashing if the key is empty). Chat generation always goes through the gateway’s OpenAI-compatible `POST /v1/chat/completions` (default model `stub-chat`; switch with `GATEWAY_MODEL`).
 
 ### Architecture (RAG)
 
@@ -180,10 +226,10 @@ python eval/run_eval.py --mode local
 - `eval/questions.jsonl` — **25** labeled questions with expected source files and answer keywords.
 - `eval/run_eval.py` — scores retrieval hit rate, answer keyword hit rate, mean keyword coverage, and latency.
 
-**Measured this turn** (`python eval/run_eval.py --mode local`, gateway `stub-chat` on `127.0.0.1:8000`, SQLite numpy store, `top_k=4`):
+**Stub eval (measured)** — `python eval/run_eval.py --mode local`, gateway `stub-chat` on `127.0.0.1:8000`, hashing embeddings, SQLite numpy store, `top_k=4`:
 
-| Metric | Value |
-|--------|-------|
+| Metric | Value (stub) |
+|--------|----------------|
 | Questions | 25 |
 | Documents / chunks ingested | 10 / 20 |
 | Retrieval hit rate | **1.00** |
@@ -191,7 +237,9 @@ python eval/run_eval.py --mode local
 | Mean keyword coverage | **1.00** |
 | Latency mean / p50 / p95 | **22.05 / 22.16 / 26.48 ms** |
 
-Note: generation used the local **stub** provider through the gateway (echoes the grounded user prompt). Keyword metrics therefore reflect retrieval + prompt assembly quality on this corpus, not a hosted LLM.
+These numbers are from the local **stub** provider (echoes the grounded user prompt). Keyword metrics reflect retrieval + prompt assembly on this corpus, **not** a hosted LLM.
+
+**Live eval:** only publish numbers after you actually run eval with `GATEWAY_MODEL=groq-llama` or `openrouter-free` and a real API key. This workspace has no live provider secrets bound, so no live latency/quality figures are claimed here.
 
 ## Configuration
 
@@ -202,11 +250,17 @@ Note: generation used the local **stub** provider through the gateway (echoes th
 | `MODELS_CONFIG_PATH` | `config/models.yaml` | Logical model → provider chain |
 | `DEFAULT_RPM` / `DEFAULT_RPD` | `60` / `10000` | Defaults for new keys |
 | `DEFAULT_QUOTA_MODE` | `hard` | `hard` or `warn` |
+| `GROQ_API_KEY` | _(empty)_ | Enables Groq for `groq-llama` (else stub fallback) |
+| `GROQ_BASE_URL` | `https://api.groq.com/openai/v1` | Override Groq OpenAI-compatible base |
+| `OPENROUTER_API_KEY` | _(empty)_ | Enables OpenRouter for `openrouter-free` |
+| `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Override OpenRouter base |
 | `RAG_DATABASE_URL` | `sqlite:///./data/rag.db` | RAG store (Compose uses same Postgres + pgvector) |
 | `RAG_CORPUS_DIR` | `docs/corpus` | Markdown corpus path |
 | `GATEWAY_BASE_URL` | `http://127.0.0.1:8000` | OpenAI-compatible gateway base URL for RAG |
 | `GATEWAY_API_KEY` | _(empty)_ | If empty, RAG creates a key via admin token |
-| `GATEWAY_MODEL` | `stub-chat` | Model name sent to the gateway |
+| `GATEWAY_MODEL` | `stub-chat` | Model name sent to the gateway (`groq-llama`, …) |
+| `RAG_EMBEDDING_BACKEND` | `hashing` | `hashing` or `openai_compatible` |
+| `RAG_EMBEDDING_BASE_URL` / `RAG_EMBEDDING_API_KEY` | _(empty)_ | Required for HTTP embeddings; else hashing |
 
 ## Tests
 
@@ -215,9 +269,9 @@ pip install -r requirements.txt
 pytest -v
 ```
 
-**Last run (this workspace):** `28 passed` in `1.02s` (`pytest -q`, Python 3.12.3).
+**Last run (this workspace):** `36 passed` in `1.36s` (`PYTHONPATH=. pytest -q`, Python 3.12.3).
 
-Covered: key lifecycle & client binding, hard/warn quotas, concurrent race-safe RPM consumption, idempotency, stub routing + fallback, usage stats, RAG chunking/ingest/retrieval, ask→gateway client wiring.
+Covered: key lifecycle & client binding, hard/warn quotas, concurrent race-safe RPM consumption, idempotency, stub routing + fallback, OpenAI-compatible provider (httpx-mocked) + live-route stub fallback, usage stats, RAG chunking/ingest/retrieval, hashing + optional HTTP embeddings (mocked), ask→gateway client wiring.
 
 ## Project layout
 
