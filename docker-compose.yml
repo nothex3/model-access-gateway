@@ -1,0 +1,49 @@
+services:
+  gateway:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+psycopg2://gateway:gateway@db:5432/gateway
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token}
+      MODELS_CONFIG_PATH: config/models.yaml
+      DEFAULT_RPM: "60"
+      DEFAULT_RPD: "10000"
+      DEFAULT_QUOTA_MODE: hard
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: gateway
+      POSTGRES_DB: gateway
+    ports:
+      - "5432:5432"
+    volumes:
+      - gateway_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gateway -d gateway"]
+      interval: 3s
+      timeout: 5s
+      retries: 10
+
+  # Optional local SQLite profile: docker compose --profile sqlite up gateway-sqlite
+  gateway-sqlite:
+    profiles: ["sqlite"]
+    build: .
+    ports:
+      - "8001:8000"
+    environment:
+      DATABASE_URL: sqlite:////app/data/gateway.db
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token}
+      MODELS_CONFIG_PATH: config/models.yaml
+    volumes:
+      - gateway_sqlite:/app/data
+
+volumes:
+  gateway_pg:
+  gateway_sqlite:

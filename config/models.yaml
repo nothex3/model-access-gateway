@@ -1,0 +1,19 @@
+# Model routing: logical name → provider chain (first success wins; rest are fallbacks)
+defaults:
+  model: stub-chat
+
+models:
+  stub-chat:
+    providers:
+      - name: stub
+        model: stub-chat
+  stub-chat-with-fallback:
+    providers:
+      - name: failing
+        model: failing-chat
+      - name: stub
+        model: stub-chat
+  gpt-demo:
+    providers:
+      - name: stub
+        model: gpt-demo
