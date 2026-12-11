@@ -1,8 +1,8 @@
 # model-access-gateway
 
-OpenAI-совместимый шлюз на FastAPI: API-ключи, квоты RPM/RPD, маршрутизация между моделями, учёт запросов.
+OpenAI-совместимый шлюз на FastAPI: API-ключи, квоты RPM/RPD, маршрутизация между моделями, учёт запросов — плюс небольшой **RAG-ассистент**, который ходит в модели **только через этот шлюз**.
 
-Open-source portfolio MVP: stub provider with fallback, idempotency, Docker Compose. Public concepts only — no proprietary internals.
+Open-source portfolio MVP: stub provider with fallback, idempotency, Docker Compose, offline-friendly RAG eval. Public concepts only — no proprietary internals.
 
 ## Architecture
 
@@ -23,6 +23,10 @@ flowchart LR
   Stats --> DB
   Admin[Admin] -->|X-Admin-Token| Keys[/v1/admin/keys]
   Keys --> DB
+  User[User question] --> RAG[RAG service]
+  RAG -->|retrieve| VDB[(pgvector / numpy store)]
+  RAG -->|OpenAI client POST /v1/chat/completions| GW
+  Corpus[docs/corpus markdown] -->|ingest CLI| VDB
 ```
 
 ## Features
@@ -35,7 +39,8 @@ flowchart LR
 | Idempotency | `Idempotency-Key` header; conflict on body mismatch |
 | Routing | `config/models.yaml` provider chains; stub + failing providers for demos/tests |
 | Metering | Request/token totals; `GET /v1/stats` |
-| Delivery | pytest, Dockerfile, Docker Compose (Postgres default + SQLite profile) |
+| RAG | Chunking + hashing embeddings + pgvector (Compose) / numpy-cosine (SQLite); `/ask` via gateway |
+| Delivery | pytest, Dockerfile(s), Docker Compose (Postgres+pgvector + RAG service) |
 
 ## Quick start (local)
 
@@ -49,14 +54,15 @@ export ADMIN_TOKEN=dev-admin-token
 uvicorn app.main:app --reload --port 8000
 ```
 
-### Docker Compose (Postgres)
+### Docker Compose (Postgres + pgvector + RAG)
 
 ```bash
 docker compose up --build
 # gateway: http://localhost:8000
+# rag:     http://localhost:8100
 ```
 
-SQLite-only profile:
+SQLite-only gateway profile:
 
 ```bash
 docker compose --profile sqlite up --build gateway-sqlite
@@ -130,15 +136,77 @@ curl -s http://localhost:8000/v1/chat/completions \
   }'
 ```
 
+## RAG assistant (via gateway only)
+
+Small docs Q&A over a **vendored public markdown corpus** (`docs/corpus/`: FastAPI public concepts + SimpleOne-style ITSM public concepts). Embeddings are local deterministic hashing vectors (offline-friendly). Chat generation always goes through the gateway’s OpenAI-compatible `POST /v1/chat/completions` (default model `stub-chat`).
+
+### Architecture (RAG)
+
+1. **Ingest** — split markdown into overlapping chunks, embed, store in Postgres **pgvector** (Compose) or SQLite float blobs + numpy cosine (local/tests).
+2. **Retrieve** — hybrid score (cosine + light lexical overlap), top-k chunks.
+3. **Ask** — build a grounded prompt and call the gateway as an OpenAI-style client (`Authorization: Bearer …`).
+
+### Ingest
+
+```bash
+# with gateway already running (for later /ask); ingest itself is local
+export RAG_DATABASE_URL=sqlite:///./data/rag.db
+python -m rag.ingest_cli --corpus docs/corpus
+
+# or via RAG HTTP service (Compose)
+curl -s -X POST http://localhost:8100/ingest
+```
+
+### Ask
+
+```bash
+# HTTP (Compose rag service bootstraps a gateway API key via ADMIN_TOKEN)
+curl -s http://localhost:8100/ask \
+  -H "Content-Type: application/json" \
+  -d '{"question":"What is an incident in ITSM?","top_k":4}'
+```
+
+Local in-process ask/eval (gateway on `:8000`):
+
+```bash
+export GATEWAY_BASE_URL=http://127.0.0.1:8000
+export GATEWAY_ADMIN_TOKEN=dev-admin-token
+export RAG_DATABASE_URL=sqlite:///./data/rag.db
+python eval/run_eval.py --mode local
+```
+
+### Eval set
+
+- `eval/questions.jsonl` — **25** labeled questions with expected source files and answer keywords.
+- `eval/run_eval.py` — scores retrieval hit rate, answer keyword hit rate, mean keyword coverage, and latency.
+
+**Measured this turn** (`python eval/run_eval.py --mode local`, gateway `stub-chat` on `127.0.0.1:8000`, SQLite numpy store, `top_k=4`):
+
+| Metric | Value |
+|--------|-------|
+| Questions | 25 |
+| Documents / chunks ingested | 10 / 20 |
+| Retrieval hit rate | **1.00** |
+| Answer keyword hit rate | **1.00** |
+| Mean keyword coverage | **1.00** |
+| Latency mean / p50 / p95 | **22.05 / 22.16 / 26.48 ms** |
+
+Note: generation used the local **stub** provider through the gateway (echoes the grounded user prompt). Keyword metrics therefore reflect retrieval + prompt assembly quality on this corpus, not a hosted LLM.
+
 ## Configuration
 
 | Env | Default | Meaning |
 |-----|---------|---------|
-| `DATABASE_URL` | `sqlite:///./data/gateway.db` | SQLAlchemy URL (SQLite or Postgres) |
+| `DATABASE_URL` | `sqlite:///./data/gateway.db` | Gateway SQLAlchemy URL (SQLite or Postgres) |
 | `ADMIN_TOKEN` | `dev-admin-token` | Required as `X-Admin-Token` for key admin APIs |
 | `MODELS_CONFIG_PATH` | `config/models.yaml` | Logical model → provider chain |
 | `DEFAULT_RPM` / `DEFAULT_RPD` | `60` / `10000` | Defaults for new keys |
 | `DEFAULT_QUOTA_MODE` | `hard` | `hard` or `warn` |
+| `RAG_DATABASE_URL` | `sqlite:///./data/rag.db` | RAG store (Compose uses same Postgres + pgvector) |
+| `RAG_CORPUS_DIR` | `docs/corpus` | Markdown corpus path |
+| `GATEWAY_BASE_URL` | `http://127.0.0.1:8000` | OpenAI-compatible gateway base URL for RAG |
+| `GATEWAY_API_KEY` | _(empty)_ | If empty, RAG creates a key via admin token |
+| `GATEWAY_MODEL` | `stub-chat` | Model name sent to the gateway |
 
 ## Tests
 
@@ -147,31 +215,28 @@ pip install -r requirements.txt
 pytest -v
 ```
 
-**Last run (this workspace):** `19 passed` in `0.74s` (`pytest -q`, Python 3.12.3).
+**Last run (this workspace):** `28 passed` in `1.02s` (`pytest -q`, Python 3.12.3).
 
-Covered: key lifecycle & client binding, hard/warn quotas, concurrent race-safe RPM consumption (40 workers / limit 10 and HTTP 25/5), idempotency replay & conflict, stub routing + fallback, usage stats.
+Covered: key lifecycle & client binding, hard/warn quotas, concurrent race-safe RPM consumption, idempotency, stub routing + fallback, usage stats, RAG chunking/ingest/retrieval, ask→gateway client wiring.
 
 ## Project layout
 
 ```
-app/
-  main.py           # FastAPI app
-  keys.py           # create / revoke / resolve
-  quotas.py         # RPM/RPD, race-safe consume
-  routing.py        # model → provider chain
-  metering.py       # counters + stats
-  providers/        # stub + failing (+ register hook)
-  routers/          # HTTP routes
+app/                 # LLM gateway
+rag/                 # RAG service + ingest CLI (client of the gateway)
+docs/corpus/         # Vendored public sample markdown
+eval/                # Labeled questions + scoring script
 config/models.yaml
 tests/
-docker-compose.yml
+docker-compose.yml   # gateway + rag + pgvector Postgres
 Dockerfile
+Dockerfile.rag
 ```
 
-## Follow-ups (not in this MVP)
+## Follow-ups (separate repos)
 
-- RAG client that talks to models **through this gateway** (chunking, pgvector, eval set)
-- Separate ITSM knowledge-base RAG and marketplace review-draft repos
+- ITSM knowledge-base RAG assistant repo
+- Marketplace review-draft service repo
 
 ## License
 
