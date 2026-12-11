@@ -7,7 +7,7 @@ from fastapi import FastAPI, HTTPException
 from rag import __version__
 from rag.bootstrap import ensure_gateway_api_key
 from rag.config import get_rag_settings
-from rag.embeddings import HashingEmbedder
+from rag.embeddings import create_embedder
 from rag.gateway_client import GatewayClient
 from rag.schemas import AskRequest, AskResponse, IngestResponse, RagHealthResponse, SourceInfo
 from rag.service import RagService
@@ -29,7 +29,13 @@ async def lifespan(_: FastAPI):
     store = VectorStore(
         settings.rag_database_url, embedding_dim=settings.rag_embedding_dim
     )
-    embedder = HashingEmbedder(dim=settings.rag_embedding_dim)
+    embedder = create_embedder(
+        backend=settings.rag_embedding_backend,
+        dim=settings.rag_embedding_dim,
+        base_url=settings.rag_embedding_base_url,
+        api_key=settings.rag_embedding_api_key,
+        model=settings.rag_embedding_model,
+    )
     api_key = ensure_gateway_api_key(
         base_url=settings.gateway_base_url,
         admin_token=settings.gateway_admin_token,

@@ -13,7 +13,7 @@ import json
 import sys
 
 from rag.config import get_rag_settings
-from rag.embeddings import HashingEmbedder
+from rag.embeddings import create_embedder
 from rag.gateway_client import GatewayClient
 from rag.service import RagService
 from rag.store import VectorStore
@@ -29,7 +29,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     store = VectorStore(args.database_url, embedding_dim=args.embedding_dim)
-    embedder = HashingEmbedder(dim=args.embedding_dim)
+    embedder = create_embedder(
+        backend=settings.rag_embedding_backend,
+        dim=args.embedding_dim,
+        base_url=settings.rag_embedding_base_url,
+        api_key=settings.rag_embedding_api_key,
+        model=settings.rag_embedding_model,
+    )
     # Gateway is unused during ingest; pass a placeholder client.
     gateway = GatewayClient(base_url=settings.gateway_base_url, api_key="unused")
     service = RagService(
