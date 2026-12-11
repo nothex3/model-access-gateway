@@ -287,10 +287,10 @@ Dockerfile
 Dockerfile.rag
 ```
 
-## Follow-ups (separate repos)
+## Follow-ups
 
-- ITSM knowledge-base RAG assistant repo
-- Marketplace review-draft service repo
+- SSE streaming for `POST /v1/chat/completions` (`stream: true`)
+- Publish **live** RAG eval numbers only after a real Groq/OpenRouter run with a bound API key
 
 ## License
 
