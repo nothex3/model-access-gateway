@@ -85,6 +85,27 @@ class ChatCompletionResponse(BaseModel):
     quota_warnings: list[str] = Field(default_factory=list)
 
 
+class ChatCompletionChunkDelta(BaseModel):
+    role: str | None = None
+    content: str | None = None
+
+
+class ChatCompletionChunkChoice(BaseModel):
+    index: int = 0
+    delta: ChatCompletionChunkDelta
+    finish_reason: str | None = None
+
+
+class ChatCompletionChunk(BaseModel):
+    id: str
+    object: str = "chat.completion.chunk"
+    created: int
+    model: str
+    choices: list[ChatCompletionChunkChoice]
+    usage: Usage | None = None
+    provider: str | None = None
+
+
 class StatsResponse(BaseModel):
     key_id: int
     key_prefix: str

@@ -55,19 +55,6 @@ def test_failing_provider_raises() -> None:
         )
 
 
-def test_stream_rejected(client: TestClient, api_key: str) -> None:
-    resp = client.post(
-        "/v1/chat/completions",
-        headers={"Authorization": f"Bearer {api_key}"},
-        json={
-            "messages": [{"role": "user", "content": "x"}],
-            "stream": True,
-        },
-    )
-    assert resp.status_code == 400
-    assert resp.json()["error"]["code"] == "stream_not_supported"
-
-
 def test_fallback_via_http(client: TestClient, api_key: str) -> None:
     resp = client.post(
         "/v1/chat/completions",

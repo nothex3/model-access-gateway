@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import json
 import os
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
 
-from app.providers.base import Provider, ProviderError, ProviderResult
+from app.providers.base import (
+    Provider,
+    ProviderError,
+    ProviderResult,
+    ProviderStreamChunk,
+)
 from app.schemas import ChatMessage
 
 DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1"
@@ -48,6 +55,52 @@ class OpenAICompatibleProvider(Provider):
             )
         return key
 
+    def _build_payload(
+        self,
+        *,
+        model: str,
+        messages: list[ChatMessage],
+        temperature: float | None,
+        max_tokens: int | None,
+        stream: bool,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": [{"role": m.role, "content": m.content} for m in messages],
+            "stream": stream,
+        }
+        if temperature is not None:
+            payload["temperature"] = temperature
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        if stream:
+            # Ask OpenAI-compatible hosts for usage on the final chunk when supported.
+            payload["stream_options"] = {"include_usage": True}
+        return payload
+
+    def _headers(self, api_key: str) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            **self.default_headers,
+        }
+
+    def _raise_http_error(self, resp: httpx.Response) -> None:
+        detail = resp.text[:500]
+        message = detail
+        try:
+            data = resp.json()
+            err = data.get("error") if isinstance(data, dict) else None
+            if isinstance(err, dict) and err.get("message"):
+                message = str(err["message"])
+            elif isinstance(err, str):
+                message = err
+        except ValueError:
+            pass
+        raise ProviderError(
+            f"Provider '{self.name}' HTTP {resp.status_code}: {message}"
+        )
+
     def chat(
         self,
         *,
@@ -58,34 +111,24 @@ class OpenAICompatibleProvider(Provider):
     ) -> ProviderResult:
         api_key = self._api_key()
         base_url = self._resolve_base_url()
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
-        }
-        if temperature is not None:
-            payload["temperature"] = temperature
-        if max_tokens is not None:
-            payload["max_tokens"] = max_tokens
-
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            **self.default_headers,
-        }
+        payload = self._build_payload(
+            model=model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=False,
+        )
         url = f"{base_url}/chat/completions"
         try:
             with httpx.Client(timeout=self.timeout) as client:
-                resp = client.post(url, headers=headers, json=payload)
+                resp = client.post(url, headers=self._headers(api_key), json=payload)
         except httpx.HTTPError as exc:
             raise ProviderError(
                 f"Provider '{self.name}' request failed: {exc}"
             ) from exc
 
         if resp.status_code >= 400:
-            detail = resp.text[:500]
-            raise ProviderError(
-                f"Provider '{self.name}' HTTP {resp.status_code}: {detail}"
-            )
+            self._raise_http_error(resp)
 
         try:
             data = resp.json()
@@ -95,6 +138,144 @@ class OpenAICompatibleProvider(Provider):
             ) from exc
 
         return self._parse_response(data, fallback_model=model)
+
+    def chat_stream(
+        self,
+        *,
+        model: str,
+        messages: list[ChatMessage],
+        temperature: float | None = 1.0,
+        max_tokens: int | None = None,
+    ) -> Iterator[ProviderStreamChunk]:
+        api_key = self._api_key()
+        base_url = self._resolve_base_url()
+        payload = self._build_payload(
+            model=model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=True,
+        )
+        url = f"{base_url}/chat/completions"
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                with client.stream(
+                    "POST", url, headers=self._headers(api_key), json=payload
+                ) as resp:
+                    if resp.status_code >= 400:
+                        # Read body so we can map OpenAI-style errors.
+                        resp.read()
+                        self._raise_http_error(resp)
+
+                    yielded = False
+                    saw_finish = False
+                    prompt_tokens: int | None = None
+                    completion_tokens: int | None = None
+                    upstream_model = model
+
+                    for line in resp.iter_lines():
+                        if not line:
+                            continue
+                        if line.startswith(":"):
+                            # SSE comment / keepalive
+                            continue
+                        if not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if not data_str:
+                            continue
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            data = json.loads(data_str)
+                        except json.JSONDecodeError as exc:
+                            raise ProviderError(
+                                f"Provider '{self.name}' returned invalid SSE JSON"
+                            ) from exc
+
+                        if isinstance(data, dict) and data.get("error"):
+                            err = data["error"]
+                            if isinstance(err, dict):
+                                msg = str(err.get("message") or err)
+                            else:
+                                msg = str(err)
+                            raise ProviderError(
+                                f"Provider '{self.name}' stream error: {msg}"
+                            )
+
+                        if isinstance(data, dict) and data.get("model"):
+                            upstream_model = str(data["model"])
+
+                        usage = data.get("usage") if isinstance(data, dict) else None
+                        if isinstance(usage, dict):
+                            if usage.get("prompt_tokens") is not None:
+                                prompt_tokens = int(usage["prompt_tokens"])
+                            if usage.get("completion_tokens") is not None:
+                                completion_tokens = int(usage["completion_tokens"])
+
+                        choices = (
+                            (data.get("choices") or []) if isinstance(data, dict) else []
+                        )
+                        if not choices:
+                            # Usage-only final frame from some hosts.
+                            if prompt_tokens is not None or completion_tokens is not None:
+                                yielded = True
+                                finish = None if saw_finish else "stop"
+                                if finish:
+                                    saw_finish = True
+                                yield ProviderStreamChunk(
+                                    model=upstream_model,
+                                    provider=self.name,
+                                    finish_reason=finish,
+                                    prompt_tokens=prompt_tokens,
+                                    completion_tokens=completion_tokens,
+                                )
+                            continue
+
+                        choice = choices[0] or {}
+                        delta = choice.get("delta") or {}
+                        finish_reason = choice.get("finish_reason")
+                        role = delta.get("role")
+                        content = delta.get("content")
+
+                        if role is None and content is None and not finish_reason:
+                            continue
+
+                        if finish_reason:
+                            saw_finish = True
+                        yielded = True
+                        yield ProviderStreamChunk(
+                            model=upstream_model,
+                            provider=self.name,
+                            delta_role=str(role) if role is not None else None,
+                            delta_content=(
+                                str(content) if content is not None else None
+                            ),
+                            finish_reason=(
+                                str(finish_reason) if finish_reason else None
+                            ),
+                            prompt_tokens=prompt_tokens,
+                            completion_tokens=completion_tokens,
+                        )
+
+                    if not yielded:
+                        raise ProviderError(
+                            f"Provider '{self.name}' stream produced no chunks"
+                        )
+                    if not saw_finish:
+                        yield ProviderStreamChunk(
+                            model=upstream_model,
+                            provider=self.name,
+                            finish_reason="stop",
+                            prompt_tokens=prompt_tokens,
+                            completion_tokens=completion_tokens,
+                        )
+        except ProviderError:
+            raise
+        except httpx.HTTPError as exc:
+            raise ProviderError(
+                f"Provider '{self.name}' stream request failed: {exc}"
+            ) from exc
 
     def _parse_response(
         self, data: dict[str, Any], *, fallback_model: str
