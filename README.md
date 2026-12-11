@@ -33,10 +33,10 @@ flowchart LR
 
 | Area | What you get |
 |------|----------------|
-| API | `POST /v1/chat/completions` (OpenAI-style JSON) |
+| API | `POST /v1/chat/completions` (OpenAI-style JSON + SSE `stream: true`) |
 | Keys | Create / list / revoke, expiry, optional `X-Client-Id` binding |
-| Quotas | Per-key RPM & RPD; `hard` (429) or `warn` (pass + `X-Quota-Warning`) |
-| Idempotency | `Idempotency-Key` header; conflict on body mismatch |
+| Quotas | Per-key RPM & RPD; `hard` (429) or `warn` (pass + `X-Quota-Warning`); consumed **before** a stream starts |
+| Idempotency | `Idempotency-Key` header; conflict on body mismatch; stream replay re-emits SSE from the stored completion |
 | Routing | `config/models.yaml` provider chains; stub, Groq, OpenRouter (+ failing for demos/tests) |
 | Metering | Request/token totals; `GET /v1/stats` |
 | RAG | Chunking + hashing embeddings (default) or optional HTTP embeddings; pgvector / numpy; `/ask` via gateway |
@@ -99,6 +99,21 @@ curl -s http://localhost:8000/v1/chat/completions \
     "messages": [{"role": "user", "content": "Hello gateway"}]
   }'
 ```
+
+Streaming (`text/event-stream`, `chat.completion.chunk` events, final `[DONE]`):
+
+```bash
+curl -N http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "stub-chat",
+    "stream": true,
+    "messages": [{"role": "user", "content": "Hello stream"}]
+  }'
+```
+
+Auth, RPM/RPD quotas, and `Idempotency-Key` checks run **before** any SSE bytes are written. Quota is consumed once at that point (even if the client disconnects mid-stream). A successful stream stores an aggregated `chat.completion` for idempotent replay; a matching retry re-emits SSE from that stored body (`Idempotent-Replayed: true`) without consuming another quota unit.
 
 Idempotent retry:
 
@@ -280,9 +295,9 @@ pip install -r requirements.txt
 pytest -v
 ```
 
-**Last run (this workspace):** `36 passed` in `1.36s` (`PYTHONPATH=. pytest -q`, Python 3.12.3).
+**Last run (this workspace):** `42 passed` in `1.44s` (`PYTHONPATH=. pytest -q`, Python 3.12.3).
 
-Covered: key lifecycle & client binding, hard/warn quotas, concurrent race-safe RPM consumption, idempotency, stub routing + fallback, OpenAI-compatible provider (httpx-mocked) + live-route stub fallback, usage stats, RAG chunking/ingest/retrieval, hashing + optional HTTP embeddings (mocked), ask→gateway client wiring.
+Covered: key lifecycle & client binding, hard/warn quotas, concurrent race-safe RPM consumption, idempotency, stub routing + fallback, OpenAI-compatible provider (httpx-mocked) + live-route stub fallback, SSE streaming (stub + mocked upstream), usage stats, RAG chunking/ingest/retrieval, hashing + optional HTTP embeddings (mocked), ask→gateway client wiring.
 
 ## Project layout
 
@@ -300,7 +315,6 @@ Dockerfile.rag
 
 ## Follow-ups
 
-- SSE streaming for `POST /v1/chat/completions` (`stream: true`)
 - Re-run / refresh live RAG eval when Groq free-tier model ids change; OpenRouter live numbers still need a bound key run
 
 ## License
