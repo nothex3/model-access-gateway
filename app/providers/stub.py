@@ -62,7 +62,20 @@ _REGISTRY: dict[str, Provider] = {
 }
 
 
+def _ensure_openai_compatible_providers() -> None:
+    """Register Groq / OpenRouter lazily so imports stay light for unit tests."""
+    if "groq" in _REGISTRY and "openrouter" in _REGISTRY:
+        return
+    from app.providers.openai_compatible import (  # noqa: PLC0415
+        build_default_openai_compatible_providers,
+    )
+
+    for provider in build_default_openai_compatible_providers().values():
+        _REGISTRY.setdefault(provider.name, provider)
+
+
 def get_provider(name: str) -> Provider:
+    _ensure_openai_compatible_providers()
     try:
         return _REGISTRY[name]
     except KeyError as exc:

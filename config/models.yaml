@@ -17,3 +17,17 @@ models:
     providers:
       - name: stub
         model: gpt-demo
+  # Live free-tier routes. Without GROQ_API_KEY / OPENROUTER_API_KEY the first
+  # provider fails closed and the stub fallback still answers locally.
+  groq-llama:
+    providers:
+      - name: groq
+        model: llama-3.1-8b-instant
+      - name: stub
+        model: stub-chat
+  openrouter-free:
+    providers:
+      - name: openrouter
+        model: meta-llama/llama-3.2-3b-instruct:free
+      - name: stub
+        model: stub-chat
