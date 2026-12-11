@@ -1,8 +1,8 @@
-# LLM Gateway
+# model-access-gateway
 
-Open-source **OpenAI-compatible LLM gateway** (FastAPI): API keys, RPM/RPD quotas, model routing, stub provider with fallback, and usage metering.
+OpenAI-совместимый шлюз на FastAPI: API-ключи, квоты RPM/RPD, маршрутизация между моделями, учёт запросов.
 
-Public concepts only — keys, quotas, routing, metering. Written from scratch for a portfolio MVP.
+Open-source portfolio MVP: stub provider with fallback, idempotency, Docker Compose. Public concepts only — no proprietary internals.
 
 ## Architecture
 
@@ -147,7 +147,7 @@ pip install -r requirements.txt
 pytest -v
 ```
 
-**Last run (this workspace):** `19 passed` in `0.77s` (`pytest -v`, Python 3.12.3).
+**Last run (this workspace):** `19 passed` in `0.74s` (`pytest -q`, Python 3.12.3).
 
 Covered: key lifecycle & client binding, hard/warn quotas, concurrent race-safe RPM consumption (40 workers / limit 10 and HTTP 25/5), idempotency replay & conflict, stub routing + fallback, usage stats.
 
