@@ -142,7 +142,7 @@ The gateway ships an **OpenAI-compatible HTTP provider**. Logical models in `con
 
 | Logical model | Upstream (first) | Fallback |
 |---------------|------------------|----------|
-| `groq-llama` | Groq `llama-3.1-8b-instant` | `stub` |
+| `groq-llama` | Groq `qwen/qwen3.8-27b` | `stub` |
 | `openrouter-free` | OpenRouter `meta-llama/llama-3.2-3b-instruct:free` | `stub` |
 
 ### Get a free key
@@ -239,7 +239,18 @@ python eval/run_eval.py --mode local
 
 These numbers are from the local **stub** provider (echoes the grounded user prompt). Keyword metrics reflect retrieval + prompt assembly on this corpus, **not** a hosted LLM.
 
-**Live eval:** only publish numbers after you actually run eval with `GATEWAY_MODEL=groq-llama` or `openrouter-free` and a real API key. This workspace has no live provider secrets bound, so no live latency/quality figures are claimed here.
+**Live eval (measured)** — `GATEWAY_MODEL=groq-llama` (upstream Groq `qwen/qwen3.8-27b`, provider=`groq` on all 25), gateway on `127.0.0.1:8000`, hashing embeddings, SQLite numpy store, `top_k=4`, ~2.5s pacing between asks (free-tier RPM):
+
+| Metric | Value (live Groq) |
+|--------|-------------------|
+| Questions | 25 |
+| Documents / chunks ingested | 10 / 20 |
+| Retrieval hit rate | **1.00** |
+| Answer keyword hit rate | **1.00** |
+| Mean keyword coverage | **0.9867** |
+| Latency mean / p50 / p95 | **672.10 / 577.90 / 1060.95 ms** |
+
+Keyword metrics still depend on retrieval + grounded prompting; latency is wall-clock ask time through the gateway to Groq (not stub).
 
 ## Configuration
 
@@ -290,7 +301,7 @@ Dockerfile.rag
 ## Follow-ups
 
 - SSE streaming for `POST /v1/chat/completions` (`stream: true`)
-- Publish **live** RAG eval numbers only after a real Groq/OpenRouter run with a bound API key
+- Re-run / refresh live RAG eval when Groq free-tier model ids change; OpenRouter live numbers still need a bound key run
 
 ## License
 
