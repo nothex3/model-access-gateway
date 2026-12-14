@@ -21,7 +21,7 @@ flowchart LR
   Quota --> DB
   Client -->|GET /v1/stats| Stats[Stats endpoint]
   Stats --> DB
-  Admin[Admin] -->|X-Admin-Token| Keys[/v1/admin/keys]
+    Admin[Admin] -->|X-Admin-Token| Keys["/v1/admin/keys"]
   Keys --> DB
   User[User question] --> RAG[RAG service]
   RAG -->|retrieve| VDB[(pgvector / numpy store)]
