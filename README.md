@@ -2,7 +2,7 @@
 
 OpenAI-совместимый шлюз на FastAPI: API-ключи, квоты RPM/RPD, маршрутизация между моделями, учёт запросов — плюс небольшой **RAG-ассистент**, который ходит в модели **только через этот шлюз**.
 
-Open-source portfolio MVP: stub + optional live OpenAI-compatible providers (Groq / OpenRouter), idempotency, Docker Compose, offline-friendly RAG eval. Public concepts only — no proprietary internals.
+Portfolio project: stub provider plus optional live OpenAI-compatible backends (Groq / OpenRouter), request idempotency, Docker Compose, and an offline-friendly RAG eval suite. Built around public API concepts only.
 
 ## Architecture
 
@@ -193,10 +193,6 @@ export GATEWAY_MODEL=groq-llama   # or openrouter-free / stub-chat
 
 Without a key, `groq-llama` / `openrouter-free` still return a **stub** answer via fallback (provider field will be `stub`).
 
-### Streaming
-
-SSE / `stream: true` is **not** implemented in this MVP (`400 stream_not_supported`). Defer to a follow-up if needed.
-
 ## RAG assistant (via gateway only)
 
 Small docs Q&A over a **vendored public markdown corpus** (`docs/corpus/`: FastAPI public concepts + SimpleOne-style ITSM public concepts). Embeddings default to local deterministic **hashing** vectors (offline-friendly). Optionally set `RAG_EMBEDDING_BACKEND=openai_compatible` plus `RAG_EMBEDDING_BASE_URL` / `RAG_EMBEDDING_API_KEY` for an OpenAI-compatible `/embeddings` host (falls back to hashing if the key is empty). Chat generation always goes through the gateway’s OpenAI-compatible `POST /v1/chat/completions` (default model `stub-chat`; switch with `GATEWAY_MODEL`).
@@ -295,9 +291,9 @@ pip install -r requirements.txt
 pytest -v
 ```
 
-**Last run (this workspace):** `42 passed` in `1.44s` (`PYTHONPATH=. pytest -q`, Python 3.12.3).
+**Last local run:** `42 passed` in `1.47s` (`PYTHONPATH=. pytest -q`, Python 3.12).
 
-Covered: key lifecycle & client binding, hard/warn quotas, concurrent race-safe RPM consumption, idempotency, stub routing + fallback, OpenAI-compatible provider (httpx-mocked) + live-route stub fallback, SSE streaming (stub + mocked upstream), usage stats, RAG chunking/ingest/retrieval, hashing + optional HTTP embeddings (mocked), ask→gateway client wiring.
+Coverage includes: key lifecycle and client binding, hard/warn quotas, concurrent race-safe RPM consumption, idempotency, stub routing and fallback, OpenAI-compatible provider (httpx-mocked) plus live-route stub fallback, SSE streaming (stub and mocked upstream), usage stats, RAG chunking/ingest/retrieval, hashing and optional HTTP embeddings (mocked), and ask→gateway client wiring.
 
 ## Project layout
 
@@ -313,9 +309,10 @@ Dockerfile
 Dockerfile.rag
 ```
 
-## Follow-ups
+## Notes
 
-- Re-run / refresh live RAG eval when Groq free-tier model ids change; OpenRouter live numbers still need a bound key run
+- Re-run the live RAG eval when Groq free-tier model ids change.
+- OpenRouter live metrics need a run with a bound API key.
 
 ## License
 
