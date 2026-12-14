@@ -1,5 +1,7 @@
 # model-access-gateway
 
+[![CI](https://github.com/nothex3/model-access-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/nothex3/model-access-gateway/actions/workflows/ci.yml)
+
 OpenAI-совместимый шлюз на FastAPI: API-ключи, квоты RPM/RPD, маршрутизация между моделями, учёт запросов — плюс небольшой **RAG-ассистент**, который ходит в модели **только через этот шлюз**.
 
 Portfolio project: stub provider plus optional live OpenAI-compatible backends (Groq / OpenRouter), request idempotency, Docker Compose, and an offline-friendly RAG eval suite. Built around public API concepts only.
