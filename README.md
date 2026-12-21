@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/nothex3/model-access-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/nothex3/model-access-gateway/actions/workflows/ci.yml)
 
-OpenAI-совместимый шлюз на FastAPI: API-ключи, квоты RPM/RPD, маршрутизация между моделями, учёт запросов — плюс небольшой **RAG-ассистент**, который ходит в модели **только через этот шлюз**.
+OpenAI-совместимый LLM-шлюз на FastAPI: API-ключи, квоты RPM/RPD, маршрутизация между моделями и учёт запросов. В репозитории также RAG-сервис, который обращается к моделям **только через этот шлюз**.
 
-Portfolio project: stub provider plus optional live OpenAI-compatible backends (Groq / OpenRouter), request idempotency, Docker Compose, and an offline-friendly RAG eval suite. Built around public API concepts only.
+Сервис выдаёт ключи, проверяет лимиты, маршрутизирует `POST /v1/chat/completions` (JSON и SSE) на цепочку провайдеров из `config/models.yaml` и пишет usage. Провайдеры: локальный `stub`, OpenAI-совместимые Groq и OpenRouter. Хранилище — SQLite или Postgres. RAG индексирует markdown-корпус, ищет релевантные чанки и вызывает chat completions через шлюз.
 
 ## Architecture
 
@@ -31,18 +31,53 @@ flowchart LR
   Corpus[docs/corpus markdown] -->|ingest CLI| VDB
 ```
 
+Запрос к шлюзу проходит так: аутентификация ключа → проверка RPM/RPD → маршрутизация по цепочке провайдеров → запись usage. RAG читает корпус, достаёт top-k чанков и вызывает шлюз как OpenAI-клиент.
+
 ## Features
 
-| Area | What you get |
-|------|----------------|
+| Area | What the service provides |
+|------|---------------------------|
 | API | `POST /v1/chat/completions` (OpenAI-style JSON + SSE `stream: true`) |
-| Keys | Create / list / revoke, expiry, optional `X-Client-Id` binding |
+| Keys | Create / list / get / revoke, expiry, optional `X-Client-Id` binding |
 | Quotas | Per-key RPM & RPD; `hard` (429) or `warn` (pass + `X-Quota-Warning`); consumed **before** a stream starts |
 | Idempotency | `Idempotency-Key` header; conflict on body mismatch; stream replay re-emits SSE from the stored completion |
-| Routing | `config/models.yaml` provider chains; stub, Groq, OpenRouter (+ failing for demos/tests) |
+| Routing | `config/models.yaml` provider chains; `stub`, Groq, OpenRouter; `failing` provider for fallback checks |
 | Metering | Request/token totals; `GET /v1/stats` |
-| RAG | Chunking + hashing embeddings (default) or optional HTTP embeddings; pgvector / numpy; `/ask` via gateway |
+| RAG | Chunking + hashing embeddings (default) or optional HTTP embeddings; pgvector / numpy; `/ask` via the gateway |
 | Delivery | pytest, GitHub Actions, Dockerfile(s), Docker Compose (Postgres+pgvector + RAG service) |
+
+## API
+
+Интерактивная схема: `/docs` у шлюза (`:8000`) и у RAG (`:8100`).
+
+### Gateway
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| `GET` | `/health` | — | Liveness and version |
+| `GET` | `/` | — | Service index (`docs`, `health`, `chat`) |
+| `POST` | `/v1/chat/completions` | `Authorization: Bearer <key>` or `X-API-Key` | Chat completion; optional `stream: true` (`text/event-stream`) |
+| `GET` | `/v1/stats` | Same as chat | Request and token totals for the key |
+| `POST` | `/v1/admin/keys` | `X-Admin-Token` | Create a key |
+| `GET` | `/v1/admin/keys` | `X-Admin-Token` | List keys |
+| `GET` | `/v1/admin/keys/{id}` | `X-Admin-Token` | Key metadata |
+| `POST` | `/v1/admin/keys/{id}/revoke` | `X-Admin-Token` | Revoke a key |
+
+Chat and stats also accept optional `X-Client-Id` when the key is bound to a client.
+
+Headers on chat:
+
+- `Idempotency-Key` — replay a stored completion for the same body; mismatch returns a conflict.
+- `X-Quota-Warning` — set in `warn` quota mode when the limit is exceeded.
+
+### RAG service
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/health` | Liveness, version, store stats, gateway URL |
+| `GET` | `/` | Service index (`docs`, `health`, `ask`, `ingest`) |
+| `POST` | `/ingest` | Re-index `RAG_CORPUS_DIR` (`clear` query, default `true`) |
+| `POST` | `/ask` | Retrieve top-k chunks and complete the answer through the gateway |
 
 ## Quick start (local)
 
@@ -56,6 +91,12 @@ export ADMIN_TOKEN=dev-admin-token
 uvicorn app.main:app --reload --port 8000
 ```
 
+Скопируйте `.env.example` → `.env`, если удобнее держать переменные в файле. Ключи провайдеров в git не коммитить.
+
+## Deploy
+
+Образы: `Dockerfile` (шлюз, порт 8000) и `Dockerfile.rag` (RAG, порт 8100). Полный стек — Docker Compose.
+
 ### Docker Compose (Postgres + pgvector + RAG)
 
 ```bash
@@ -64,12 +105,16 @@ docker compose up --build
 # rag:     http://localhost:8100
 ```
 
+Compose поднимает Postgres 16 с pgvector, шлюз на `8000` и RAG на `8100`. Переменные `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `ADMIN_TOKEN`, `GATEWAY_MODEL` и backend эмбеддингов берутся из окружения (см. `docker-compose.yml`).
+
 SQLite-only gateway profile:
 
 ```bash
 docker compose --profile sqlite up --build gateway-sqlite
 # http://localhost:8001
 ```
+
+CI (`.github/workflows/ci.yml`) на push и pull request в `main` ставит зависимости на Python 3.12 и запускает `pytest -q`.
 
 ## Curl examples
 
@@ -80,7 +125,7 @@ curl -s -X POST http://localhost:8000/v1/admin/keys \
   -H "X-Admin-Token: dev-admin-token" \
   -H "Content-Type: application/json" \
   -d '{
-    "client_id": "demo",
+    "client_id": "app-backend",
     "label": "local",
     "rpm_limit": 60,
     "rpd_limit": 10000,
@@ -141,7 +186,7 @@ curl -s -X POST http://localhost:8000/v1/admin/keys/1/revoke \
   -H "X-Admin-Token: dev-admin-token"
 ```
 
-Fallback demo model (`failing` → `stub`):
+Fallback route (`failing` → `stub`):
 
 ```bash
 curl -s http://localhost:8000/v1/chat/completions \
@@ -153,19 +198,19 @@ curl -s http://localhost:8000/v1/chat/completions \
   }'
 ```
 
-## Live free LLM providers (Groq / OpenRouter)
+## Live LLM providers (Groq / OpenRouter)
 
-The gateway ships an **OpenAI-compatible HTTP provider**. Logical models in `config/models.yaml` try the live host first and **fall back to `stub`** when the API key is missing or the upstream call fails — so local demos and CI keep working without secrets.
+Шлюз содержит **OpenAI-compatible HTTP provider**. Логические модели в `config/models.yaml` сначала вызывают внешний хост и **переключаются на `stub`**, если API-ключ не задан или upstream вернул ошибку. Так локальный запуск и CI работают без секретов.
 
 | Logical model | Upstream (first) | Fallback |
 |---------------|------------------|----------|
 | `groq-llama` | Groq `qwen/qwen3.8-27b` | `stub` |
 | `openrouter-free` | OpenRouter `meta-llama/llama-3.2-3b-instruct:free` | `stub` |
 
-### Get a free key
+### Provider keys
 
-1. **Groq** — create an account at [console.groq.com](https://console.groq.com/keys), copy an API key, set `GROQ_API_KEY`.
-2. **OpenRouter** — create a key at [openrouter.ai/keys](https://openrouter.ai/keys), set `OPENROUTER_API_KEY`. Prefer free model ids (suffix `:free`).
+1. **Groq** — ключ в [console.groq.com](https://console.groq.com/keys), переменная `GROQ_API_KEY`.
+2. **OpenRouter** — ключ в [openrouter.ai/keys](https://openrouter.ai/keys), переменная `OPENROUTER_API_KEY`. Для маршрута `openrouter-free` в конфиге указан id с суффиксом `:free`.
 
 Never commit keys. Copy `.env.example` → `.env` and fill values locally (or use your secret store).
 
@@ -195,9 +240,9 @@ export GATEWAY_MODEL=groq-llama   # or openrouter-free / stub-chat
 
 Without a key, `groq-llama` / `openrouter-free` still return a **stub** answer via fallback (provider field will be `stub`).
 
-## RAG assistant (via gateway only)
+## RAG service (via gateway only)
 
-Small docs Q&A over a **vendored public markdown corpus** (`docs/corpus/`: FastAPI public concepts + SimpleOne-style ITSM public concepts). Embeddings default to local deterministic **hashing** vectors (offline-friendly). Optionally set `RAG_EMBEDDING_BACKEND=openai_compatible` plus `RAG_EMBEDDING_BASE_URL` / `RAG_EMBEDDING_API_KEY` for an OpenAI-compatible `/embeddings` host (falls back to hashing if the key is empty). Chat generation always goes through the gateway’s OpenAI-compatible `POST /v1/chat/completions` (default model `stub-chat`; switch with `GATEWAY_MODEL`).
+Q&A по **вендорному публичному markdown-корпусу** (`docs/corpus/`: публичные концепции FastAPI и ITSM в стиле SimpleOne). Эмбеддинги по умолчанию — локальные детерминированные **hashing**-векторы. Опционально: `RAG_EMBEDDING_BACKEND=openai_compatible` плюс `RAG_EMBEDDING_BASE_URL` / `RAG_EMBEDDING_API_KEY` для OpenAI-совместимого `/embeddings` (при пустом ключе — hashing). Генерация всегда идёт через `POST /v1/chat/completions` шлюза (модель по умолчанию `stub-chat`; смена — `GATEWAY_MODEL`).
 
 ### Architecture (RAG)
 
@@ -293,7 +338,7 @@ pip install -r requirements.txt
 pytest -v
 ```
 
-**Last local run:** `42 passed` in `1.47s` (`PYTHONPATH=. pytest -q`, Python 3.12).
+**Last local run:** `42 passed` in `1.34s` (`PYTHONPATH=. pytest -q`, Python 3.12).
 
 Coverage includes: key lifecycle and client binding, hard/warn quotas, concurrent race-safe RPM consumption, idempotency, stub routing and fallback, OpenAI-compatible provider (httpx-mocked) plus live-route stub fallback, SSE streaming (stub and mocked upstream), usage stats, RAG chunking/ingest/retrieval, hashing and optional HTTP embeddings (mocked), and ask→gateway client wiring.
 
@@ -302,7 +347,7 @@ Coverage includes: key lifecycle and client binding, hard/warn quotas, concurren
 ```
 app/                 # LLM gateway
 rag/                 # RAG service + ingest CLI (client of the gateway)
-docs/corpus/         # Vendored public sample markdown
+docs/corpus/         # Vendored public markdown corpus
 eval/                # Labeled questions + scoring script
 config/models.yaml
 tests/
